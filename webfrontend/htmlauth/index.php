@@ -500,7 +500,7 @@ $ap_frame = class_exists('LBWeb', false);
  * die nur host liefert: jeder Klick endete mit "Call to undefined function"
  * (gemessen unter 7.4, 8.4 und 8.5, Befund B2). Zugangsdaten kennt diese
  * Konfiguration nicht - der Broker steht in general.json -, und das
- * Formularmerkmal gehoert nicht in die Sicherung (CLAUDE.md 9). */
+ * Formularmerkmal gehoert nicht in die Sicherung (Hausregeln 9). */
 if ($ap_ist_post && isset($_POST['ap_sichern'])) {
     $ap_js = ap_sicherung_json($ap_cfg);
     if ($ap_js !== false) {

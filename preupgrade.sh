@@ -248,7 +248,7 @@ if [ -d "$PCONFIG" ]; then
     # Quellordners auf das Ziel; bis 1.2.13 stand chmod davor, der Ordner war
     # danach 755, und das Protokoll meldete 0700 (in WSL gemessen, Befund 3).
     chmod 0700 "$NEU" 2>/dev/null
-    # Die Wirkung pruefen, nicht den Rueckgabewert allein (CLAUDE.md, 2).
+    # Die Wirkung pruefen, nicht den Rueckgabewert allein (Hausregeln, 2).
     ABWEICHEND=$( { cd "$PCONFIG" && find . -type f | while IFS= read -r f; do
                       cmp -s "$f" "$NEU/$f" || printf '%s ' "${f#./}"
                   done; } 2>/dev/null || echo "(Konfiguration nicht lesbar)" )

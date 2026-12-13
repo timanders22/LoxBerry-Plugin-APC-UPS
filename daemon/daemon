@@ -50,7 +50,7 @@ apc_melden() {
 # Das steht bewusst VOR den drei Fragen und bleibt damit unbedingt: apcupsd
 # ist der Systemdienst, nicht der Dienst dieses Plugins. Wer ihn bei
 # enabled=0 nicht mehr anstiesse, aenderte mehr als den gemessenen Befund.
-# Das ist die Entscheidung, die Aenderung eng zu fassen (CLAUDE.md §7),
+# Das ist die Entscheidung, die Aenderung eng zu fassen (Hausregeln §7),
 # keine Messung.
 if command -v systemctl >/dev/null 2>&1; then
     systemctl is-active --quiet apcupsd || systemctl start apcupsd 2>/dev/null
@@ -94,7 +94,7 @@ apc_dienste_suchen() {
 #    Einstellungen, enabled=0) oder mit dem Knopf "Dienst anhalten" im
 #    Reiter Test angehalten (Merker <Datenordner>.angehalten), wird nichts
 #    gestartet: ein Start waere das Gegenteil dessen, was der Anwender
-#    eingestellt hat (CLAUDE.md §4: bewusst angehalten bleibt angehalten).
+#    eingestellt hat (Hausregeln §4: bewusst angehalten bleibt angehalten).
 #    Bis 1.2.12 stand hier, der Knopf setze enabled=0 - das tat er nie; er
 #    beendete nur den Prozess, und der naechste Systemstart (und binnen
 #    fuenf Minuten der Waechter) startete ihn wieder (in WSL gemessen,
@@ -124,7 +124,7 @@ if [ -f "$marke" ]; then
     # Last kann ein fork scheitern -, rechnete die Schale mit einer leeren
     # Zeichenkette, das Alter wuerde negativ, die Bedingung fiele durch, und
     # der Dienst startete mitten in der Aktualisierung. Ein Schutz faellt
-    # geschlossen aus (CLAUDE.md §4): ohne Uhr gilt die Marke. Dieselbe
+    # geschlossen aus (Hausregeln §4): ohne Uhr gilt die Marke. Dieselbe
     # Stelle steht in cron/cron.05min.
     jetzt=$(date +%s 2>/dev/null)
     case "$jetzt" in ''|*[!0-9]*) jetzt="" ;; esac
