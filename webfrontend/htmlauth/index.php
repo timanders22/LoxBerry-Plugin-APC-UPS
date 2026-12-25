@@ -48,6 +48,9 @@
  *    ausloesen.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1,
+    'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 
@@ -82,7 +85,7 @@ if ($ap_p['home']) {
  * Dagegen steht keine Hoffnung, sondern eine Pruefzeile: der Reiter Test
  * haelt Positivliste, Leiste und Bereichs-ids gegeneinander und wird rot,
  * sobald eine der drei abweicht. */
-$ap_reiter = array('tab-settings', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
+$ap_reiter = array('tab-settings', 'tab-schaubild', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
 
 $tab = 'tab-settings';
 if (isset($_POST['activetab']) && in_array((string) $_POST['activetab'], $ap_reiter, true)) {
@@ -193,6 +196,17 @@ if ($ap_ist_post) {
  * Reihenfolge: Bibliothek, Konfiguration, Wachposten, Reiterwahl,
  * ALLE Handler samt Downloads, dann erst lbheader(), dann HTML.
  * ================================================================== */
+$ap_bild = require __DIR__ . '/schaubild_linie.php';
+$ap_bild_felder = '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild">'
+    . '<input data-role="none" type="hidden" name="ap_form" value="' . ap_e($ap_formtoken) . '">';
+if (!$ap_war_post) { schaubild_abruf($ap_bild, $ap_bild_felder); }
+if ($ap_ist_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($ap_bild_ok, $ap_bild_satz) = schaubild_absenden($ap_bild, $_POST);
+    if ($ap_bild_ok) { $ap_hinweise[] = $ap_bild_satz; } else { $ap_fehler[] = $ap_bild_satz; }
+    $tab = 'tab-schaubild';
+    list($ap_cfg, $ap_altformat) = ap_config_read();
+}
+
 /* ============ Loxone-Vorlage herunterladen ============ */
 if ($ap_ist_post && isset($_POST['download'])) {
     $art = (string) $_POST['download'];
@@ -631,6 +645,14 @@ if ($ap_frame) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn {
     flex: 0 0 auto; min-width: 250px; text-align: center; display: inline-flex;
     align-items: center; justify-content: center; line-height: 1.25;
@@ -775,6 +797,8 @@ if ($ap_w && isset($ap_w['data_valid']) && (int) $ap_w['data_valid'] === 0) { ?>
 <div class="sm-tabs">
 	<a class="sm-tab<?php echo ap_aktiv('tab-settings'); ?>" data-ziel="tab-settings"
 	   href="index.php?form=settings"><?php echo ap_e(ap_t('REITER.EINSTELLUNGEN')); ?></a>
+	<a class="sm-tab<?php echo ap_aktiv('tab-schaubild'); ?>" data-ziel="tab-schaubild"
+	   href="index.php?form=schaubild"><?php echo ap_e(ap_t('SCHAUBILD.REITER')); ?></a>
 	<a class="sm-tab<?php echo ap_aktiv('tab-mqtt'); ?>" data-ziel="tab-mqtt"
 	   href="index.php?form=mqtt">MQTT</a>
 	<a class="sm-tab<?php echo ap_aktiv('tab-loxone'); ?>" data-ziel="tab-loxone"
@@ -1005,6 +1029,12 @@ if ($ap_sich_mangel) { ?>
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="ap_zurueck" value="1"><?= ap_t('EINST.K_ZURUECK') ?></button>
   </form>
 </div>
+</div>
+
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?php echo ap_aktiv('tab-schaubild'); ?>" id="tab-schaubild">
+<h2><?php echo ap_e(ap_t('SCHAUBILD.REITER')); ?></h2>
+<?php echo schaubild_reiter_html($ap_bild, $ap_bild_felder); ?>
 </div>
 
 <!-- ================= Reiter: MQTT ================= -->
@@ -1528,6 +1558,7 @@ if ($tab === 'tab-test') {
 	zeige(<?php echo json_encode($tab); ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($ap_frame) {
     LBWeb::lbfooter();

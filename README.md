@@ -4,6 +4,13 @@
 Restlaufzeit und Last per MQTT an den Loxone Miniserver. Bei Stromausfall und
 Netzrückkehr gibt es zusätzlich eine Benachrichtigung.
 
+## Neu in 1.2.39
+
+- **Neuer Reiter „Schaubild“:** Er zeigt Akkuladung, Restlaufzeit und Last als Ringe, die Minuten bis zum Herunterfahren bei einem Ausfall in diesem Augenblick und die aufgezeichneten Stromausfälle der letzten 30 Tage samt Dauer. Die Vorwarnung lässt sich als Linie ziehen und wird erst mit „Übernehmen“ gespeichert; der Probelauf sagt vorher, ob der Wert angenommen würde. Geschaltet wird hier nichts.
+- Beschriftungen sind mit ihrem Eingabefeld verbunden: Ein Klick auf den Text setzt den Cursor in das Feld, und ein Vorleseprogramm nennt es.
+- Kommt ein Eingabewert als Liste statt als Text, antwortet das Plugin mit „400“ und einer Erklärung statt mit einer PHP-Meldung.
+- Reiter *Test*: Ist ein Eintrag der Sprachausgabe ungültig, nennt die Prüfzeile ihn samt Grund. Bisher stand dort nur, dass die Ansage aus ist.
+
 ## Neu in 1.2.38
 
 - Gemeinsames Sprachmodul 1.5.1 (Beitrag von Liver64, AWM-Abfuhr PR #4): Ist das Plugin Sonos4Lox auf demselben LoxBerry installiert und sind dort Zonen eingerichtet, wird die Sonos-Zone (Sprachausgabe und weitere Ausgabeziele) aus einer Liste gewählt statt von Hand eingetippt. Ohne Sonos4Lox bleibt das Eingabefeld. Ein gespeicherter Zonenname, den Sonos4Lox nicht mehr kennt, bleibt erhalten und wählbar.
@@ -968,7 +975,7 @@ nichts ändern. Sie ist nur PHP-8-fest gemacht und erzeugt kein ungültiges XML
 mehr, wenn `apcaccess` eine unerwartete Zeile liefert.
 
 **Oberfläche** — neu als `webfrontend/htmlauth/index.php` im Hausstandard mit
-Reitern. Seit 1.2.0 sind es fünf: *Einstellungen*, *MQTT*,
+Reitern. Seit 1.2.0 sind es fünf, seit 1.2.39 sechs: *Einstellungen*, *Schaubild*, *MQTT*,
 *Einbindung in Loxone*, *Test*, *Logdateien*.
 Zweisprachig, Deutsch und Englisch. Die Perl-CGI-Oberfläche mit `HTML::Template` und zwei
 Sprachdateien ist entfallen. Der Reiter *Test* prüft apcupsd, zeigt die Rohdaten

@@ -444,6 +444,9 @@ function ap_test_selbstpruefung($cfg, $w, $pid, $alter, $broker, $autostart)
     ap_pruefzeile(ap_t('TEST.F_REITER'), $zaehle($kongruent),
         ap_e(sprintf(ap_t('TEST.A_REITER'), count($namen), count($y[1]), count($z2[1]))));
 
+    list($sb_ok, $sb_satz) = schaubild_pruefzeile(require __DIR__ . '/schaubild_linie.php');
+    ap_pruefzeile(ap_t('SCHAUBILD.PRUEFUNG'), $zaehle($sb_ok), ap_e($sb_satz));
+
     // Tragen alle Formulare das Merkmal? (U4, Pflichtzeile nach Regeln/04)
     $fz = ap_formulare_zaehlen();
     if ($fz === null || $fz[0] === 0) {

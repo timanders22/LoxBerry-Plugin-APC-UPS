@@ -49,6 +49,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * laufen darueber, in allen Linien gleich (Auftrag des Hausherrn 12.11.2026); diese Linie uebergibt nur ihre
  * Beschreibung (ap_sicherung_beschreibung()). Antwortet als Einstieg mit 403. */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.2.36, Regeln/07)
 
 if (!function_exists('ap_e')) {
@@ -281,6 +282,8 @@ function ap_defaults()
         'ansage_token_herkunft' => '',
         // V2: haus/usv/stufe an andere Plugins geben (Regeln/07 Nr. 15), ab Werk aus.
         'haus_usv_ein'     => '0',
+        'schaubild_takt'    => '10',
+        'schaubild_steuern' => '0',
         // Merkmal gegen fremde Absender. Entsteht beim ersten Aufruf der
         // Oberflaeche und ueberlebt jedes Speichern, weil der Handler den
         // Bestand uebernimmt statt die Konfiguration neu zu bauen.
@@ -840,11 +843,11 @@ function ap_dienst($aktion)
             $meldungen[] = sprintf(ap_t('TEXT.D_LAEUFT_BEREITS'), $schon);
             return implode("\n", $meldungen);
         }
-        $log = $p['logdir'] . '/apc_ups_ng.log';
+        $log = $p['logdir'] . '/apc_ups_start.log';
         // Die Rueckmeldung der Schale ("gestartet") geht nicht mehr in die
         // Meldung: sie war das einzige Wort darin, das nie uebersetzt wurde.
         $ap_start_aus = array();
-        @exec('nohup ' . escapeshellarg($skript) . ' >> ' . escapeshellarg($log)
+        @exec('nohup ' . escapeshellarg($skript) . ' > ' . escapeshellarg($log)
             . ' 2>&1 & echo gestartet', $ap_start_aus);
         sleep(3);
     }
@@ -1604,6 +1607,7 @@ function ap_grenzen()
         'vorwarn_prozent' => array(0, 100),
         'log_kb'          => array(32, 20480),
         'ansage_sperre'   => array(60, 3600),
+        'schaubild_takt'  => array(5, 60),
     );
 }
 
@@ -1635,6 +1639,7 @@ function ap_feld_name($k)
     if (strpos((string) $k, 'tts_') === 0) {
         return ap_t('EINST.ANSAGE_UEBERSCHRIFT') . ' (' . $k . ')';
     }
+    if (strpos((string) $k, 'schaubild_') === 0) { return ap_t('SCHAUBILD.REITER') . ' (' . $k . ')'; }
     return isset($namen[$k]) ? ap_t($namen[$k]) . ' (' . $k . ')' : $k;
 }
 
@@ -1756,6 +1761,7 @@ function ap_wert_pruefen($k, $v)
         case 'meld_vorwarnung':
         case 'meld_abschaltung':
         case 'haus_usv_ein':
+        case 'schaubild_steuern':
             return ($v === '0' || $v === '1') ? array(true, $v, '')
                 : array(false, '', sprintf(ap_t('EINST.W_SCHALTER'), $name, $v));
         case 'host':
