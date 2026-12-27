@@ -2,6 +2,11 @@
 
 # To use important variables from command line use the following code:
 # A6 (1.2.23): mit Vorgabe wie APC_PDIR unten.
+# [upgrade_daten] Argumente des Installers festhalten und den Baustein laden; am Ende raeumt er den Stand
+# [upgrade_daten] fuer den Abbruchfall ab.
+UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh"
+
 PDIR="${3:-apc_ups_ng}"       # Third argument is Plugin installation folder
 
 # ---------- Die Wurzel: gelesen, nicht geraten ----------
@@ -344,4 +349,6 @@ else
     echo "<INFO> Starten im Reiter Test."
 fi
 
+# [upgrade_daten] Alles ist zurueckgespielt: den Stand fuer den Abbruchfall abraeumen.
+if command -v upgrade_daten_fertig >/dev/null 2>&1; then upgrade_daten_fertig "$UPGD_ORDNER" "$UPGD_WURZEL"; fi
 exit 0

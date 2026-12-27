@@ -125,7 +125,7 @@ function apc_konfig()
 {
     // intervall seit 1.2.14 (C5): fuer OK im Block CALC.
     // endpunkt_ein seit 1.2.23 (E5): Werk 0 (keine Konfiguration); fehlt der Schluessel in
-    // einer VORHANDENEN Konfiguration, gilt 1 - dieselbe Lese-Regel wie ap_config_read().
+    // einer Konfiguration mit dem Kopf [apc_ups_ng], gilt 1 - dieselbe Lese-Regel wie ap_config_read().
     $aus = array('host' => '', 'intervall' => '30', 'endpunkt_ein' => '0');
     $gesehen = false;
     $home = apc_wurzel();
@@ -138,7 +138,8 @@ function apc_konfig()
         if (!is_file($datei)) {
             continue;
         }
-        foreach (preg_split('/\R/', (string) @file_get_contents($datei)) as $zeile) {
+        $roh = (string) @file_get_contents($datei);
+        foreach (preg_split('/\R/', $roh) as $zeile) {
             $t = trim($zeile);
             if ($t === '' || $t[0] === ';' || $t[0] === '#' || $t[0] === '[') {
                 continue;
@@ -155,7 +156,7 @@ function apc_konfig()
                 }
             }
         }
-        if (!$gesehen) {
+        if (!$gesehen && preg_match('/^\s*\[apc_ups_ng\]/mi', $roh)) {
             $aus['endpunkt_ein'] = '1';
         }
         break;

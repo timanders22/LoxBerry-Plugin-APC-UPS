@@ -136,6 +136,12 @@ $ap_fehler_html = array();
 // X-2: die Eingaben eines beanstandeten Formulars (null = keine).
 $ap_eingaben = null;
 
+$ap_heil = ap_config_heilen();
+if ($ap_heil === 'geheilt') {
+    $ap_hinweise[] = sprintf(ap_t('TEXT.KONFIG_GEHEILT'), $ap_p['config']);
+} elseif ($ap_heil === 'fehler') {
+    $ap_fehler[] = sprintf(ap_t('TEXT.KONFIG_NICHT_GEHEILT'), $ap_p['config']);
+}
 list($ap_cfg, $ap_altformat) = ap_config_read();
 
 /* ============ Merkmal gegen fremde Absender ============
@@ -150,7 +156,7 @@ list($ap_cfg, $ap_altformat) = ap_config_read();
  * jedes Speichern, weil der Speicher-Handler den Bestand uebernimmt statt
  * die Konfiguration neu zu bauen.
  */
-if (ap_roh($ap_cfg, 'formtoken') === '') {
+if (ap_roh($ap_cfg, 'formtoken') === '' && ap_config_verloren() === null) {
     $neu = $ap_cfg;
     $neu['formtoken'] = bin2hex(function_exists('random_bytes')
         ? random_bytes(16) : pack('N4', mt_rand(), mt_rand(), mt_rand(), mt_rand()));
@@ -381,9 +387,9 @@ if ($ap_ist_post && isset($_POST['save'])) {
         if (ap_angehalten()) {
             $ap_hinweise[] = ap_t('TEXT.DIENST_ANGEHALTEN');
         } else {
-            $ap_hinweise[] = ap_dienst_pid()
+            $ap_hinweise[] = ap_dienst_sperre() ?: (ap_dienst_pid()
                 ? ap_t('TEXT.DIENST_NEU_GESTARTET')
-                : ap_t('TEXT.DIENST_LAEUFT_NICHT');
+                : ap_t('TEXT.DIENST_LAEUFT_NICHT'));
         }
         list($ap_cfg, $ap_altformat) = ap_config_read();
     } else {
@@ -465,9 +471,9 @@ if ($ap_ist_post && isset($_POST['save_mqtt'])) {
             if (ap_angehalten()) {
                 $ap_hinweise[] = ap_t('TEXT.DIENST_ANGEHALTEN');
             } else {
-                $ap_hinweise[] = ap_dienst_pid()
+                $ap_hinweise[] = ap_dienst_sperre() ?: (ap_dienst_pid()
                     ? ap_t('TEXT.DIENST_NEU_GESTARTET')
-                    : ap_t('TEXT.DIENST_LAEUFT_NICHT');
+                    : ap_t('TEXT.DIENST_LAEUFT_NICHT'));
             }
             list($ap_cfg, $ap_altformat) = ap_config_read();
         } else {
@@ -568,7 +574,7 @@ if ($ap_ist_post && isset($_POST['ap_zurueck'])) {
                 $h[] = ap_t('TEXT.DIENST_ANGEHALTEN');
             } elseif (ap_dienst_pid() > 0) {
                 ap_dienst('uebernehmen');
-                $h[] = ap_dienst_pid() ? ap_t('TEXT.DIENST_NEU_GESTARTET') : ap_t('TEXT.DIENST_LAEUFT_NICHT');
+                $h[] = ap_dienst_sperre() ?: (ap_dienst_pid() ? ap_t('TEXT.DIENST_NEU_GESTARTET') : ap_t('TEXT.DIENST_LAEUFT_NICHT'));
             } else {
                 $h[] = ap_t('EINST.SICH_DIENST_NICHT');
             }

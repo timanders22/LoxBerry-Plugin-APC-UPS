@@ -4,6 +4,15 @@
 Restlaufzeit und Last per MQTT an den Loxone Miniserver. Bei Stromausfall und
 Netzrückkehr gibt es zusätzlich eine Benachrichtigung.
 
+## Neu in 1.2.40
+
+- **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: Dienst, Alter des letzten gelungenen Abrufs der USV, Themenpräfix und MQTT-Gateway. Zu sehen ist das in LoxBerry unter *Healthcheck*.
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher stand im Plugin dort „nicht feststellbar“.
+- **Verlorene Einstellungen kommen zurück:** Fehlt die Einstellungsdatei oder ist sie leer oder beschädigt, etwa nach einem Stromausfall, holt das Öffnen der Plugin-Seite sie aus der Zweitschrift zurück und sagt es. Bisher legte die Seite die Werkseinstellungen an und überschrieb damit auch die Zweitschrift.
+- Während einer Aktualisierung fassen „Starten“ und „Neu starten“ den Dienst nicht an und sagen es. Die Installation startet ihn am Ende selbst, wenn er vorher lief; „Anhalten“ wirkt weiterhin und gilt auch danach.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
+
 ## Neu in 1.2.39
 
 - **Neuer Reiter „Schaubild“:** Er zeigt Akkuladung, Restlaufzeit und Last als Ringe, die Minuten bis zum Herunterfahren bei einem Ausfall in diesem Augenblick und die aufgezeichneten Stromausfälle der letzten 30 Tage samt Dauer. Die Vorwarnung lässt sich als Linie ziehen und wird erst mit „Übernehmen“ gespeichert; der Probelauf sagt vorher, ob der Wert angenommen würde. Geschaltet wird hier nichts.

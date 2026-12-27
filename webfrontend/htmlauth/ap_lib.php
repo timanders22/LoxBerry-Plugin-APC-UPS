@@ -51,6 +51,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.2.36, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 
 if (!function_exists('ap_e')) {
     function ap_e($s)
@@ -366,10 +367,10 @@ function ap_config_read()
         }
     }
     /* E5 (1.2.23), EINE Lese-Regel (dieselbe im Endpunkt webfrontend/html/index.php): fehlt
-     * endpunkt_ein in einer VORHANDENEN Konfiguration, gilt 1 - eine Anlage bis 1.2.22 hatte den
+     * endpunkt_ein in einer Konfiguration mit dem Kopf [apc_ups_ng], gilt 1 - eine Anlage bis 1.2.22 hatte den
      * Endpunkt immer offen; postupgrade.sh schreibt die Zeile beim Update ausdruecklich. Keine
      * Konfiguration: Werk 0. */
-    if (empty($gesehen['endpunkt_ein'])) {
+    if (empty($gesehen['endpunkt_ein']) && preg_match('/^\s*\[apc_ups_ng\]/mi', $ap_roh_cfg)) {
         $werte['endpunkt_ein'] = '1';
     }
     /* 1.2.25: bis 1.2.24 trug die mitgelieferte Vorlage tts_mode=aus. Hat die Oberflaeche die Datei nie geschrieben, hat auch niemand etwas gewaehlt: nie gesetzt = ab Werk EIN. */
@@ -389,9 +390,63 @@ function ap_roh($cfg, $key)
     return isset($cfg[$key]) ? (string) $cfg[$key] : '';
 }
 
+/** Traegt dieser Text einen vollstaendigen Stand? Dieselbe Regel wie apc_cfg_hat_inhalt() in den Hakenskripten, dazu kein Nullbyte. */
+function ap_cfg_hat_inhalt($txt)
+{
+    return is_string($txt) && strpos($txt, "\0") === false
+        && preg_match('/^\[apc_ups_ng\][ \t\r]*$/m', $txt) === 1
+        && preg_match('/^formtoken=[0-9a-fA-F]{32}[ \t\r]*$/m', $txt) === 1;
+}
+
+/** Der Inhalt der Zweitschrift, wenn sie einen vollstaendigen Stand traegt und die Einstellungsdatei nicht; sonst null. */
+function ap_config_verloren()
+{
+    $p = ap_paths();
+    if ($p['home'] === '') {
+        return null;
+    }
+    clearstatcache(true, $p['config']);
+    if (is_file($p['config']) && ap_cfg_hat_inhalt(@file_get_contents($p['config']))) {
+        return null;
+    }
+    $zweit = ap_zweitschrift_pfad();
+    $z = is_file($zweit) ? @file_get_contents($zweit) : false;
+    return ap_cfg_hat_inhalt($z) ? $z : null;
+}
+
+/**
+ * Eine fehlende, leere oder beschaedigte Einstellungsdatei aus der Zweitschrift zurueckholen. Nur die angemeldete
+ * Oberflaeche ruft das, vor dem ersten Lesen. Rueckgabe '' (nichts zu tun), 'geheilt' oder 'fehler'.
+ */
+function ap_config_heilen()
+{
+    $z = ap_upgrade_laeuft() ? null : ap_config_verloren();
+    if ($z === null) {
+        return '';
+    }
+    $file = ap_paths()['config'];
+    $roh = is_file($file) ? @file_get_contents($file) : '';
+    if (!is_string($roh)) {
+        return 'fehler';
+    }
+    $rest = trim((string) preg_replace('/^[ \t]*[;#\[].*$/m', '', $roh), " \t\r\n");
+    $aufheben = $rest !== '' && $rest !== '{}';
+    if (($aufheben && !ap_datei_schreiben($file . '.kaputt', $roh, 0600)) || !ap_datei_schreiben($file, $z, 0600)) {
+        return 'fehler';
+    }
+    ap_log('Die Einstellungsdatei apc_ups_ng.cfg fehlte, war leer oder beschaedigt; sie wurde aus der Zweitschrift '
+        . 'zurueckgeholt' . ($aufheben ? ' (der vorige Inhalt liegt als apc_ups_ng.cfg.kaputt daneben)' : '') . '.', 'Oberflaeche', 'WARNING');
+    return 'geheilt';
+}
+
 function ap_config_write($werte)
 {
     $file = ap_paths()['config'];
+    if (ap_config_verloren() !== null) {
+        ap_log('Einstellungen NICHT geschrieben: apc_ups_ng.cfg fehlt oder ist beschaedigt, die Zweitschrift ist heil. '
+            . 'Das Oeffnen der Plugin-Seite holt sie zurueck.', 'Einstellungen', 'WARNING');
+        return false;
+    }
     // Erst fragen, dann anlegen. Ein @mkdir auf ein VORHANDENES Verzeichnis
     // meldet "File exists"; das @ unterdrueckt nur die Ausgabe, ein
     // gesetzter Fehlerbehandler sieht die Warnung trotzdem - und jeder
@@ -503,9 +558,7 @@ function ap_config_vervollstaendigen()
         return array('stand' => 'ohne_datei', 'schluessel' => array());
     }
     $txt = @file_get_contents($file);
-    if (!is_string($txt) || $txt === ''
-        || preg_match('/^\[apc_ups_ng\][ \t\r]*$/m', $txt) !== 1
-        || preg_match('/^formtoken=[0-9a-fA-F]{32}[ \t\r]*$/m', $txt) !== 1) {
+    if (!ap_cfg_hat_inhalt($txt)) {
         return array('stand' => 'ohne_merkwort', 'schluessel' => array());
     }
     $zeilen = preg_split('/(?<=\n)/', $txt, -1, PREG_SPLIT_NO_EMPTY);
@@ -755,6 +808,13 @@ function ap_angehalten()
     return $m !== '' && is_file($m);
 }
 
+/** Unter der Update-Marke: der Satz fuer die Seite, sonst ''. */
+function ap_dienst_sperre($befehl = 'restart')
+{
+    $p = ap_paths();
+    return gesund_dienst_sperre($p['home'], $p['plugin'], $befehl);
+}
+
 /**
  * Den Dienst steuern.
  *
@@ -775,6 +835,8 @@ function ap_dienst($aktion)
     if ($p['home'] === '') {
         return ap_archiv_text();
     }
+    $sperre = ap_dienst_sperre($aktion);
+    if ($sperre !== '') { return $sperre; }
     $merker = ap_anhalte_merker();
     if ($aktion === 'uebernehmen') {
         if (ap_angehalten()) {
@@ -916,10 +978,10 @@ function ap_gateway_autostart()
         if (isset($j[$a]) && is_array($j[$a])) {
             foreach (array('Gatewayautostart', 'gatewayautostart') as $k) {
                 if (array_key_exists($k, $j[$a])) {
-                    return !empty($j[$a][$k]);
+                    return gesund_autostart($j[$a][$k]);
                 }
             }
-            return null;
+            return gesund_autostart(null);
         }
     }
     return null;
@@ -1302,75 +1364,16 @@ function ap_t($schluessel)
 
 /* ---------------- Gateway V2: Selbsttest der Haken (Nachtwelle N9, 1.2.24) ---------------- */
 
-/**
- * Die Abos des MQTT-Gateways V2 aus config/system/subscriptions.json (Subscriptions[].Id je Thema, Noncached):
- * array(Thema => Noncached ja/nein), null = nicht lesbar. Form wie MGiSmart 1.1.28 mg_v2_abos(), Govee 0.9.30
- * gv_mqtt_v2_haken_lage() und ACTiKamera 1.9.34 (Nachtwelle N4); die Datei liest ap_v2_haken_lage(). Rein.
- */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function ap_v2_abos($daten)
 {
-    if (!is_array($daten)) {
-        return null;
-    }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) {
-            $liste = $daten[$s];
-            break;
-        }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) {
-            continue;
-        }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) {
-                $id = trim($e[$k]);
-                break;
-            }
-        }
-        if ($id === '') {
-            continue;
-        }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k]) && is_scalar($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-                break;
-            }
-        }
-        $abo[$id] = !empty($abo[$id]) || $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/**
- * Soll gegen Ist, rein (liest nichts): array(1|0, fehlt[], noncached_fehlt[], noncached_zu_viel[], angehakt, soll).
- * Soll je Zeile array('thema' => volles Thema, 'name' => Gateway-Name, 'noncached' => bool). Noncached wird in
- * beide Richtungen verglichen: fehlt es, reicht das Gateway einen gleichen Wert nach einem Neustart des Miniservers
- * nicht weiter; steht es zu viel, geht jeder Wert erneut an den Miniserver.
- */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function ap_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc_fehlt = array();
-    $nc_zuviel = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ($e['noncached'] && !$abo[$e['thema']]) {
-            $nc_fehlt[] = $e['name'];
-        } elseif (!$e['noncached'] && $abo[$e['thema']]) {
-            $nc_zuviel[] = $e['name'];
-        }
-    }
-    return array(($fehlt || $nc_fehlt || $nc_zuviel) ? 0 : 1, $fehlt, $nc_fehlt, $nc_zuviel, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /**
@@ -1431,6 +1434,43 @@ function ap_v2_haken_lage($cfg = null)
         $txt .= ' ' . sprintf(ap_t('TEST.V2_NC_ZUVIEL'), implode(', ', $nc_zuviel));
     }
     return array($ok, $txt);
+}
+
+/** Fakten fuer den Healthcheck (gesund.php). Liest nur. */
+function ap_gesund_lage()
+{
+    $p = ap_paths();
+    list($cfg) = ap_config_read();
+    $da = is_file($p['config']);
+    $soll = $da && ap_cfg($cfg, 'enabled', '1') === '1';
+    $laeuft = ap_dienst_pid() > 0;
+    $mqtt = ap_cfg($cfg, 'mqtt', '1') === '1';
+    $st = ap_status();
+    $w = isset($st['werte']) && is_array($st['werte']) ? $st['werte'] : null;
+    $gut = $w !== null && !empty($w['data_valid']);
+    $ts = $gut ? (int) $st['zeit'] : (isset($st['zuletzt_gut']) ? (int) $st['zuletzt_gut'] : 0);
+    $alter = $ts > 0 ? max(0, time() - $ts) : -1;
+    $b = array($da ? ($soll ? null : gesund_b_aus()) : gesund_b_einrichten());
+    if ($soll) {
+        $b[] = gesund_b_konfig(preg_match('/^\s*[\w.\-]+\s*=/m', (string) @file_get_contents($p['config'])) !== 1);
+        $b[] = gesund_b_dienst($laeuft || !ap_angehalten(), $laeuft);
+    }
+    if ($soll && $laeuft) {
+        $takt = 3 * max(5, (int) ap_cfg($cfg, 'intervall', '30'));
+        $seit = gesund_dateialter(ap_pid_datei());
+        $leben = gesund_b_alter('LEBEN', ap_status_alter(), max(600, $takt), null, $seit);
+        $abruf = gesund_b_alter('ABRUF', $alter, max(900, $takt), null, ap_ereignisse(1) ? $seit : -1);
+        $b[] = $leben;
+        if ($leben === null && $abruf !== null) {
+            $b[] = $abruf;
+            if (!$gut) { $b[] = array($abruf[0], ap_t($w === null ? 'GESUND.APCUPSD' : 'GESUND.USV')); }
+        }
+        if ($mqtt && !ap_praefix_gueltig(ap_praefix($cfg))) {
+            $b[] = array(4, ap_t('GESUND.PRAEFIX'));
+        }
+    }
+    return array('bereit' => $soll, 'befunde' => $b, 'gut' => gesund_gut('ABRUF', $alter),
+        'mqtt' => $mqtt ? 'broker' : '', 'haken' => $mqtt ? ap_v2_haken_soll($cfg) : null);
 }
 
 /**
@@ -2103,6 +2143,12 @@ function ap_sicherung_pflicht()
                  'email', 'email_an', 'host', 'vorwarn_min', 'vorwarn_prozent', 'rohfelder', 'log_kb');
 }
 
+function ap_zweitschrift_pfad()
+{
+    $p = ap_paths();
+    return $p['home'] . '/config/plugins/' . $p['plugin'] . '.backup.apc_ups_ng.cfg';
+}
+
 /**
  * A4 (1.2.23): die Zweitschrift <home>/config/plugins/<ordner>.backup.apc_ups_ng.cfg bei jedem
  * Speichern mitschreiben - nur mit Wurzel (Archivmodus nichts) und nur, wenn der Inhalt einen
@@ -2117,11 +2163,10 @@ function ap_zweitschrift_schreiben($txt)
     if ($p['home'] === '') {
         return null;
     }
-    if (preg_match('/^\[apc_ups_ng\][ \t]*$/m', $txt) !== 1
-        || preg_match('/^formtoken=[0-9a-fA-F]{32}[ \t]*$/m', $txt) !== 1) {
+    if (!ap_cfg_hat_inhalt($txt)) {
         return null;
     }
-    $ziel = $p['home'] . '/config/plugins/' . $p['plugin'] . '.backup.apc_ups_ng.cfg';
+    $ziel = ap_zweitschrift_pfad();
     $neben = $ziel . '.neu';
     // Erst fragen, dann loeschen: ein gesetzter Fehlerbehandler saehe die Warnung trotz @ (rendern.py, 06.09.2026).
     if (is_file($neben)) {

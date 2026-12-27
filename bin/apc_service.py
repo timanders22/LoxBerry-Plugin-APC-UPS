@@ -488,6 +488,7 @@ class Dienst:
         # E4 (1.2.23): Lebenszeichen in Hausform. _ok: -1 bis zur ersten Abfrage,
         # dann 1 (apcaccess hat geantwortet) oder 0 (stumm oder ausgeschaltet).
         self._zaehler = 0
+        self._zuletzt_gut = 0           # fuer den Healthcheck
         self._ok = -1
         # A13: "ausgeschaltet" einmal senden, nicht bei jedem Lauf.
         self._aus_gemeldet = False
@@ -882,6 +883,7 @@ class Dienst:
             self._senden("timestamp", jetzt, True)
             self.zustand_schreiben({"zeit": jetzt, "version": gem.version(),
                                     "werte": None, "roh": {}, "zusatz": {},
+                                    "zuletzt_gut": self._zuletzt_gut,
                                     "fehler": ergebnis["fehler"]})
             self.erster_durchgang = False
             self._v1_pruefen(None)
@@ -938,7 +940,10 @@ class Dienst:
         self._senden("timestamp", jetzt, True)
 
         gem.praefix_haus_melden(self.praefix)   # 1.2.36: im gemeinsamen Bereich? melden, nicht anhalten
+        if werte.get("data_valid"):
+            self._zuletzt_gut = jetzt
         self.zustand_schreiben({
+            "zuletzt_gut": self._zuletzt_gut,
             "haus_bereiche": list(gem._haus_bereiche().HB_BEREICHE),   # 1.2.36
             "zeit": jetzt, "version": gem.version(),
             "werte": werte, "roh": ergebnis["roh"],
