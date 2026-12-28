@@ -35,6 +35,8 @@ import subprocess
 import sys   # 1.2.36: fuer haus_bereiche.py (Regeln/07)
 import time
 
+from meld_merker import merker_lesen, merker_schreiben, merker_wartet
+
 
 def _ist_lbwurzel(d):
     """Traegt d eine LoxBerry-Wurzel?
@@ -514,6 +516,13 @@ VORGABEN = {
     "ansage_rueckkehr":   "1",
     "ansage_vorwarnung":  "1",
     "ansage_abschaltung": "1",
+    # Meldungen an SignalBot, wie ap_defaults()
+    "meld_ein":           "0",
+    "meld_sperre_min":    "60",
+    "meld_ausfall":       "1",
+    "meld_rueckkehr":     "1",
+    "meld_vorwarnung":    "1",
+    "meld_abschaltung":   "1",
     "ansage_sperre":      "600",
     # 1.2.25: Wann gesprochen wird (Regeln des Stamms); der Dienst liest sie nicht, er behaelt sie nur beim Schreiben.
     "ansage_ruhe_ein":    "1",
@@ -818,8 +827,8 @@ def wert_text(roh, schluessel, vorgabe=""):
     return vorgabe if wert is None else str(wert).strip()
 
 
-# Zustaende, bei denen die USV nicht am Netz haengt
-AKKU_ZUSTAENDE = ("ONBATT", "LOWBATT", "SHUTTING")
+# Zustaende, bei denen die USV nicht am Netz haengt. LOWBATT zaehlt nur ohne Netz dazu (messwerte()).
+AKKU_ZUSTAENDE = ("ONBATT", "SHUTTING")
 
 
 # Die Bits von STATFLAG.
@@ -1038,8 +1047,8 @@ def messwerte(roh, cfg=None):
     """Aus den Rohdaten die Themenwerte berechnen."""
     cfg = cfg or {}
     status = wert_text(roh, "STATUS", "UNBEKANNT").upper()
-    akku = any(z in status for z in AKKU_ZUSTAENDE)
     netz = "ONLINE" in status or "TRIM" in status or "BOOST" in status
+    akku = any(z in status for z in AKKU_ZUSTAENDE) or ("LOWBATT" in status and not netz)
 
     last = wert_zahl(roh, "LOADPCT")
     nenn = wert_zahl(roh, "NOMPOWER")
@@ -1162,6 +1171,86 @@ def ereignis_anhaengen(zeit, titel, text, pfad=None):
         except OSError:
             pass
         return False
+
+
+# ---------------------------------------------------------------------------
+# Was schon gemeldet ist
+# ---------------------------------------------------------------------------
+
+# Im Datenordner: upgrade_daten.sh traegt ihn ueber das Update.
+MELDESTAND_FILE = os.path.join(DATA_DIR, "gemeldet.json")
+# gut: es gab je gueltige Werte; weg, akku, tausch: gemeldet; a_ausfall: Unix-Zeit der ersten Ansage dieses
+# Ausfalls; a_vorwarnung, a_abschaltung: angesagt; still_*: gemeldet, aber kein Meldeweg war an; a_noch: die
+# Bruecke hat fuer den Ausfall, der dann begann, noch nicht geantwortet; glocke_*: als Benachrichtigung abgelegt,
+# die Entwarnung noch nicht.
+MELDESTAND = ("gut", "weg", "akku", "tausch", "a_ausfall", "a_vorwarnung", "a_abschaltung",
+              "still_weg", "still_akku", "still_tausch", "a_noch", "glocke_weg", "glocke_akku")
+# LoxBerry-Benachrichtigungen, die sich noch nicht ablegen liessen: was -> [Text, Schwere, erster, letzter Versuch].
+GLOCKE_FILE = os.path.join(DATA_DIR, "glocke_offen.json")
+
+
+def _laufzeit():
+    """Sekunden seit dem Start des LoxBerry."""
+    try:
+        with open("/proc/uptime", "r", encoding="ascii") as fh:
+            return float(fh.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return float("inf")
+
+
+def meldestand_lesen():
+    """Der gemerkte Stand. Fehlt die Datei (erster Start dieser Fassung), sagt die Ereignisliste, ob es je
+    gueltige Werte gab (dieselbe Regel in ap_je_gut()) und was schon gemeldet ist. Eine Stoerung gilt nur als
+    laufend, wenn ihr Ereignis das neueste ist und nach dem Start des LoxBerry liegt."""
+    stand = dict.fromkeys(MELDESTAND, 0)
+    try:
+        daten = json.loads(merker_lesen(MELDESTAND_FILE))
+    except ValueError:
+        daten = None
+    if isinstance(daten, dict):
+        for k in MELDESTAND:
+            if isinstance(daten.get(k), int):
+                stand[k] = int(daten[k])
+        return stand
+    liste = [e for e in ereignisse_lesen() if isinstance(e, dict)]
+    for e in liste:
+        if e.get("titel") != "Verbindung zur USV verloren" or not str(e.get("text", "")).startswith("Beim Start"):
+            stand["gut"] = 1
+        if e.get("titel") == "Akkutausch faellig" or "REPLACEBATT" in str(e.get("text", "")):
+            stand["tausch"] = 1
+    if liste and isinstance(liste[0].get("zeit"), int) and time.time() - liste[0]["zeit"] <= _laufzeit():
+        if liste[0].get("titel") == "Stromausfall":
+            stand["akku"] = stand["a_ausfall"] = 1
+        elif liste[0].get("titel") == "Verbindung zur USV verloren" and stand["gut"]:
+            stand["weg"] = 1
+    meldestand_schreiben(stand)
+    return stand
+
+
+def meldestand_schreiben(stand):
+    return merker_schreiben(MELDESTAND_FILE, json.dumps(stand))
+
+
+def noch_warten(seit, zuletzt, jetzt):
+    """Neuer Versuch nach einer Minute, dann verdoppeln sich die Abstaende bis 15 Minuten."""
+    return 0 <= jetzt - zuletzt < min(900, max(60, zuletzt - seit))
+
+
+def glocke_lesen():
+    try:
+        offen = json.loads(merker_lesen(GLOCKE_FILE) or "{}")
+        return {str(k): [str(t), str(s), int(a), int(b)] for k, (t, s, a, b) in offen.items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def glocke_schreiben(offen):
+    return merker_schreiben(GLOCKE_FILE, json.dumps(offen) if offen else "")
+
+
+def weg_frist(cfg):
+    """So lange fehlt die Verbindung zur USV, bis sie gemeldet wird - dieselbe Frist wie in ap_gesund_lage()."""
+    return max(900, 3 * max(5, zahl(cfg, "intervall", 30, int)))
 
 
 # ---------------------------------------------------------------------------
@@ -1449,9 +1538,9 @@ def benachrichtigen(text, schwere="warning"):
         # einem Paketnamen, den LoxBerry nicht kennt, und damit gar nicht.
         lauf = subprocess.run(["php", helfer, stufe, text, PLUGIN_NAME],
                               capture_output=True, text=True, timeout=15)
-        return lauf.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+        return lauf.returncode == 0 and "ABLEGEN" in lauf.stdout
+    except (OSError, subprocess.SubprocessError) as fehler:
+        return "ABLEGEN" in str(getattr(fehler, "stdout", None))
 
 def _haus_bereiche():
     """1.2.36 (Entscheidung des Hausherrn 23.11.2026 "Nur gemeinsame Bereiche", Regeln/07): das gemeinsame

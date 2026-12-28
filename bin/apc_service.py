@@ -33,7 +33,8 @@ Neu geschrieben fuer LoxBerry 4:
    Verbindung im laufenden Betrieb nachgeholt.
 4. **Das erste Ereignis nach einem Dienstneustart fiel unter den Tisch.**
    ``ereignis()`` kehrte bei ``alt is None`` sofort zurueck. Wer den Dienst
-   waehrend eines Stromausfalls neu startete, bekam keine Meldung.
+   waehrend eines Stromausfalls neu startete, bekam keine Meldung. Seit
+   1.2.41 steht im Datenordner, was schon gemeldet ist.
 5. **Es gab keine Ereignishistorie.** Jetzt fuehrt der Dienst eine Liste
    neben der Konfiguration.
 6. **Ein Zeitstempel geht mit hinaus.** MQTT ist ein Push-Weg: dort gibt es
@@ -467,8 +468,11 @@ class Dienst:
         self._raeumen_naechster = 0.0
         self.laeuft = True
         self.letzter_stand = {}
-        self.letzter_status = None
-        self.erster_durchgang = True
+        self.letzter_status = None      # ohne COMMLOST
+        self._stand = gem.meldestand_lesen()
+        self._weg_seit = None
+        self._still_ab = {}             # wann zuletzt kein Meldeweg an war
+        self._ziel = None               # (Konfiguration, ist ein Ansageziel eingerichtet?, bis wann gilt das)
         self.config_mtime = self._mtime()
         # Beobachtet wird auch die Systemdatei mit den Brokerdaten. Bis
         # 1.2.9 stand hier nur die eigene Konfiguration; ein Brokerwechsel
@@ -495,9 +499,12 @@ class Dienst:
         # V1/V2: die Stufe dieses Laufs (alarm_level, -1 ohne Aussage).
         self._stufe = -1
         self._ereignisse_jetzt = []
-        self._v1 = {"letzte_stufe": None, "letztes_pending": None, "ausfall": False,
-                    "vorwarnung": False, "abschaltung": False, "zuletzt": {}}
+        self._v1 = {"letzte_stufe": None, "letztes_pending": None, "auch": []}
         self._v1_faden = None
+        self._v1_fehl = bool(self._stand["a_noch"])     # die Bruecke blieb eine Antwort schuldig
+        self._v1_ab = self._v1_gewartet = time.monotonic() - 60     # erster, letzter Versuch
+        self._glocke_offen = gem.glocke_lesen()
+        self._glocke_lauf = None
         self._haus_gesendet = None
         self._haus_zaehler = 0
         self._haus_raeumen_naechster = 0.0
@@ -761,26 +768,127 @@ class Dienst:
         except OSError as fehler:
             log.warning("Zustandsdatei nicht schreibbar: %s", fehler)
 
-    def _melden(self, titel, text, schwere):
-        """Ereignis protokollieren, ablegen, senden und weiterreichen."""
+    def _merken(self, **neu):
+        """Den gemeldeten Stand fortschreiben; geschrieben wird nur bei einer Aenderung."""
+        stand = dict(self._stand, **{k: int(v) for k, v in neu.items()})
+        if stand == self._stand:
+            return
+        self._stand = stand
+        if not gem.meldestand_schreiben(stand):
+            self._einmal("meldestand", "Der Merker {0} liess sich nicht schreiben - nach dem naechsten Start "
+                         "wird ein anstehender Zustand noch einmal gemeldet.".format(gem.MELDESTAND_FILE), "warning")
+
+    def _melden(self, titel, text, schwere, vor=0):
+        """Ereignis protokollieren, ablegen, senden und weiterreichen. schwere None: ohne Benachrichtigung und
+        E-Mail. vor: so viele Sekunden liegt der Beginn zurueck."""
         log.warning("%s - %s", titel, text)
         self._ereignisse_jetzt.append(titel)
         # C9: bis 1.2.13 blieb ein gescheitertes Anhaengen (volle Karte) ohne
         # jede Spur - das Ereignis fehlte im Reiter Test, und nichts sagte es.
-        if not gem.ereignis_anhaengen(time.time(), titel, text):
+        if not gem.ereignis_anhaengen(time.time() - vor, titel, text):
             log.warning("Das Ereignis liess sich nicht in %s ablegen - es fehlt in der "
                         "Ereignisliste des Reiters Test.", gem.EREIGNIS_FILE)
         self.mqtt.senden("event", titel)
+        if schwere is not None:
+            self._benachrichtigen(titel, text, schwere)
 
+    def _benachrichtigen(self, titel, text, schwere):
         if self.cfg.get("benachrichtigung", "1") == "1":
-            if not gem.benachrichtigen("{0}: {1}".format(titel, text), schwere):
-                log.info("LoxBerry-Benachrichtigung nicht moeglich")
+            self._glocke(self.GLOCKE_WAS.get(titel, text), "{0}: {1}".format(titel, text), schwere)
         if self.cfg.get("email", "0") == "1":
             # Im Nebenlauf: ein haengender Mailserver darf die Hauptschleife
             # nicht anhalten - sonst reisst waehrend eines Stromausfalls die
             # MQTT-Verbindung ab, weil das Lebenszeichen ausbleibt.
             email_im_hintergrund("APC-UPS NG: " + titel, text,
                                  self.cfg.get("email_an", "root"))
+
+    GLOCKE_WAS = {"Verbindung zur USV verloren": "weg", "Verbindung zur USV wieder da": "weg",
+                  "Stromausfall": "akku", "Netz wieder da": "akku", "Akkutausch faellig": "tausch"}
+
+    def _glocke(self, was, text, schwere):
+        """Eine Benachrichtigung eintragen; abgelegt wird sie im Nebenlauf. Die Entwarnung einer noch nicht abgelegten
+        Stoerung hebt beide auf."""
+        offen = dict(self._glocke_offen)
+        alt = offen.pop(was, None)
+        laeuft = self._glocke_lauf is not None and any(w == was and e == alt for w, e in self._glocke_lauf[1])
+        if alt is None or laeuft or alt[1] == "info" or schwere != "info" or self._stand.get("glocke_" + was):
+            offen[was] = [text, schwere, int(time.time()), 0]
+        self._glocke_merken(offen)
+
+    def _glocke_merken(self, offen):
+        if offen != self._glocke_offen:
+            self._glocke_offen = offen
+            gem.glocke_schreiben(offen)
+
+    def _glocke_ernten(self, warten=0.0, ende=False):
+        """Das Ergebnis des Nebenlaufs uebernehmen. Rueckgabe False, solange er laeuft. ende: Der Dienst endet; was gerade
+        beim Webserver liegt, gilt als abgelegt - sonst kaeme es nach dem Neustart doppelt."""
+        if self._glocke_lauf is None:
+            return True
+        faden, auftraege, erg = self._glocke_lauf
+        faden.join(warten)
+        if faden.is_alive():
+            if not ende:
+                return False
+            erg = dict(erg)
+            haengt = next((w for w, _e in auftraege if w not in erg), None)
+            if haengt is not None and all(erg.values()):
+                erg[haengt] = True
+        self._glocke_lauf = None
+        offen = dict(self._glocke_offen)
+        for was, eintrag in auftraege:
+            neu = offen.get(was)
+            if erg.get(was) and "glocke_" + was in self._stand:
+                self._merken(**{"glocke_" + was: eintrag[1] != "info"})
+            if neu == eintrag and was in erg:
+                offen[was] = eintrag[:3] + [int(time.time())]
+                if erg[was]:
+                    del offen[was]
+            elif neu and neu[1] == "info" and eintrag[1] != "info" and not erg.get(was) and not self._stand.get("glocke_" + was):
+                del offen[was]     # Entwarnung zu einer Stoerung, die nie abgelegt wurde
+        self._glocke_merken(offen)
+        return True
+
+    def _glocke_nachholen(self):
+        """Ablegen, was offen ist, im Nebenlauf: Ein haengender Webserver haelt so weder Messwerte noch Ansagen auf. Ist die
+        Benachrichtigung aus, wartet nur eine Stoerung weiter, und nur, solange sie gilt."""
+        if not self._glocke_ernten():
+            return
+        an = self.cfg.get("benachrichtigung", "1") == "1"
+        if not an:
+            self._merken(glocke_weg=0, glocke_akku=0)
+        self._glocke_merken({w: e for w, e in self._glocke_offen.items()
+                             if (an or (e[1] != "info" and w in self.GLOCKE_WAS.values()))
+                             and (e[1] == "info" or w not in self.GLOCKE_WAS.values() or self._stand[w])})
+        faellig = [(w, e) for w, e in sorted(self._glocke_offen.items(), key=lambda x: x[1][3])
+                   if not gem.noch_warten(e[2], e[3], time.time())] if an else []
+        if faellig:
+            erg = {}
+
+            def ablegen():
+                for was, (text, schwere, _seit, _zuletzt) in faellig:
+                    erg[was] = gem.benachrichtigen(text, schwere)
+                    if not erg[was]:
+                        break
+            faden = threading.Thread(target=ablegen, name="apc-glocke", daemon=True)
+            self._glocke_lauf = (faden, faellig, erg)
+            faden.start()
+
+    def _weg_an(self, was):
+        """Ist Benachrichtigung oder E-Mail an, beim Stromausfall auch Ansage oder SignalBot?"""
+        return (self.cfg.get("benachrichtigung", "1") == "1" or self.cfg.get("email", "0") == "1"
+                or (was == "akku" and self._v1_an("ausfall")))
+
+    def _nachholen(self, was, frist=0):
+        """Fuer eine gemeldete Stoerung war kein Weg an: True, sobald einer seit frist Sekunden wieder an ist."""
+        jetzt = time.monotonic()
+        an = self._weg_an(was)
+        if not an or was not in self._still_ab:
+            self._still_ab[was] = jetzt
+        if an and (not self._stand["still_" + was] or jetzt - self._still_ab[was] < frist):
+            return False
+        self._merken(**{"still_" + was: not an})
+        return an
 
     @staticmethod
     def _zusatz(werte):
@@ -793,59 +901,78 @@ class Dienst:
             zusatz += "  noch {0:.0f} min".format(rest)
         return zusatz
 
-    def erstmeldung(self, werte):
-        """Der Zustand beim Start des Dienstes, wenn er nicht ruhig ist.
-
-        Bis 1.1.6 kehrte ereignis() bei ``alt is None`` sofort zurueck. Wer
-        den Dienst waehrend eines Stromausfalls neu startete - oder wessen
-        LoxBerry waehrend eines Ausfalls hochfuhr -, bekam keine Meldung,
-        weil es keinen WECHSEL gab. Gemeldet wird deshalb einmalig, wenn der
-        erste gemessene Zustand nicht in Ordnung ist.
-        """
-        if werte.get("comm_lost"):
-            self._melden("Verbindung zur USV verloren",
-                         "Beim Start des Dienstes erreicht apcupsd die USV nicht.",
-                         "error")
-        elif werte.get("on_battery"):
-            self._melden("Stromausfall",
-                         "Beim Start des Dienstes speist die USV bereits aus dem Akku."
-                         + self._zusatz(werte), "error")
-        elif werte.get("replace_battery"):
-            self._melden("Akkutausch faellig",
-                         "Die USV meldet beim Start des Dienstes einen faelligen "
-                         "Akkutausch.", "warning")
+    @staticmethod
+    def _teile(status):
+        """Der Statustext ohne das, was gewoehnlicher Netzbetrieb ist."""
+        return set(status.split()) - {"ONLINE", "TRIM", "BOOST"}
 
     def ereignis(self, alt, neu, werte):
-        """Zustandswechsel melden - einmal je Wechsel, nicht je Durchgang."""
-        if alt is None or alt == neu:
+        """Den Zustand gegen das schon Gemeldete halten und jeden Wechsel einmal melden.
+
+        alt: der letzte Statustext ausser COMMLOST, None nach dem Start des Dienstes. Ein Stromausfall geht sofort
+        hinaus, auch wenn ihn erst der Start vorfindet; COMMLOST erst nach gem.weg_frist() und nur, wenn die USV
+        ueberhaupt schon einmal gueltige Werte geliefert hat."""
+        war = self._stand
+        if werte.get("comm_lost"):
+            jetzt = time.monotonic()
+            if self._weg_seit is None:
+                self._weg_seit = jetzt
+            dauer = jetzt - self._weg_seit
+            frist = gem.weg_frist(self.cfg)
+            meldung = ("Verbindung zur USV verloren",
+                       "apcupsd erreicht die USV seit {0:.0f} Minuten nicht.".format(dauer / 60), "error")
+            if war["gut"] and not war["weg"] and dauer >= frist:
+                self._melden(*meldung, vor=dauer)
+                self._merken(weg=1, still_weg=0)
+            if self._stand["weg"] and self._nachholen("weg", frist):
+                self._benachrichtigen(*meldung)
             return
+        self._weg_seit = None
+
         zusatz = self._zusatz(werte)
-
+        akku = 0
         if werte.get("on_battery"):
-            titel = "Stromausfall"
-            text = "Die USV speist aus dem Akku." + zusatz
-            schwere = "error"
-        # Enthaltensein, nicht Gleichheit: apcupsd meldet zusammengesetzte
-        # Zustaende wie "ONBATT LOWBATT". Bis 1.1.6 stand hier
-        # "alt in (...)", also ein Vergleich auf Gleichheit - der traf genau
-        # dann nicht, wenn es ernst geworden war. Aus "Netz wieder da" wurde
-        # dann die nichtssagende Meldung "Zustand geaendert". Gemessen in
-        # einem Dienstlauf ueber die Folge Netz - Akku - knapp - Abschaltung
-        # - Netz.
-        elif any(z in alt for z in gem.AKKU_ZUSTAENDE):
-            titel = "Netz wieder da"
-            text = "Die USV ist zurueck im Netzbetrieb." + zusatz
-            schwere = "info"
-        elif "COMMLOST" in neu:
-            titel = "Verbindung zur USV verloren"
-            text = "apcupsd erreicht die USV nicht mehr."
-            schwere = "error"
-        else:
-            titel = "Zustand geaendert"
-            text = "Die USV meldet jetzt {0} (vorher {1}).".format(neu, alt)
-            schwere = "warning"
+            # 1 Akkubetrieb, 2 Akku knapp, 3 Abschaltung laeuft: gemeldet wird jede Verschaerfung.
+            akku = max(war["akku"], 3 if "SHUTTING" in neu else 2 if "LOWBATT" in neu else 1)
+        elif not werte.get("on_line"):
+            akku = war["akku"]
+        tausch = 1 if werte.get("replace_battery") else 0
+        gemeldet = False
 
-        self._melden(titel, text, schwere)
+        if war["weg"]:
+            self._melden("Verbindung zur USV wieder da",
+                         "apcupsd erreicht die USV wieder, sie meldet {0}.".format(neu),
+                         None if war["still_weg"] else "info")
+            gemeldet = True
+        if akku > war["akku"]:
+            self._melden("Stromausfall",
+                         ("Beim Start des Dienstes speist die USV bereits aus dem Akku."
+                          if alt is None else "Die USV speist aus dem Akku.") + zusatz, "error")
+            self._merken(still_akku=0)
+            gemeldet = True
+        elif war["akku"] and not akku:
+            self._melden("Netz wieder da", "Die USV ist zurueck im Netzbetrieb." + zusatz,
+                         None if war["still_akku"] else "info")
+            gemeldet = True
+        if akku and self._nachholen("akku"):
+            self._benachrichtigen("Stromausfall", "Die USV speist aus dem Akku." + zusatz, "error")
+            self._ereignisse_jetzt.append("Stromausfall")
+        austausch = ("Akkutausch faellig", "Die USV meldet einen faelligen Akkutausch.", "warning")
+        if tausch and not war["tausch"]:
+            self._melden(*austausch)
+            self._merken(still_tausch=0)
+            gemeldet = True
+        if tausch and self._nachholen("tausch"):
+            self._benachrichtigen(*austausch)
+        if not gemeldet and alt is not None and alt != neu:
+            # Etwas kam dazu: Warnung. Etwas fiel weg: Hinweis. Nur Spannungsanpassung oder der Akku ist wieder
+            # geladen: Ereignisliste, keine Benachrichtigung.
+            dazu = self._teile(neu) - self._teile(alt)
+            fort = self._teile(alt) - self._teile(neu) - {"LOWBATT"}
+            self._melden("Zustand geaendert",
+                         "Die USV meldet jetzt {0} (vorher {1}).".format(neu, alt),
+                         "warning" if dazu else "info" if fort else None)
+        self._merken(gut=1, weg=0, akku=akku, tausch=tausch)
 
     def _lebenszeichen(self):
         """service/online=1 im Vollversand (M7), fluechtig, hoechstens alle 30 s.
@@ -885,19 +1012,13 @@ class Dienst:
                                     "werte": None, "roh": {}, "zusatz": {},
                                     "zuletzt_gut": self._zuletzt_gut,
                                     "fehler": ergebnis["fehler"]})
-            self.erster_durchgang = False
+            self._glocke_nachholen()
             self._v1_pruefen(None)
             return
 
         self._gemeldet.pop("abfrage", None)
         self._ok = 1
         neu = werte["status"]
-        if self.erster_durchgang:
-            self.erstmeldung(werte)
-        else:
-            self.ereignis(self.letzter_status, neu, werte)
-        self.letzter_status = neu
-        self.erster_durchgang = False
 
         # Sagen Statustext und Statusbits dasselbe? Nur melden, nicht
         # korrigieren - die Bittabelle ist nicht an dieser Anlage gemessen.
@@ -938,6 +1059,10 @@ class Dienst:
         # geaendert hat: er ist das Mittel, mit dem der Miniserver einen
         # frischen Wert von einem retained liegengebliebenen unterscheidet.
         self._senden("timestamp", jetzt, True)
+        self.ereignis(self.letzter_status, neu, werte)
+        self._glocke_nachholen()
+        if not werte.get("comm_lost"):
+            self.letzter_status = neu
 
         gem.praefix_haus_melden(self.praefix)   # 1.2.36: im gemeinsamen Bereich? melden, nicht anhalten
         if werte.get("data_valid"):
@@ -982,6 +1107,11 @@ class Dienst:
         nicht: Plugin ausgeschaltet"."""
         self._ok = 0
         self._stufe = -1
+        self.letzter_status = None
+        self._weg_seit = None
+        self._merken(weg=0, akku=0, a_ausfall=0, a_vorwarnung=0, a_abschaltung=0, a_noch=0, glocke_weg=0, glocke_akku=0)
+        self._v1_fehl = False
+        self._glocke_merken({})
         self._senden("valid", "0", True)
         self._senden("last_error", "Plugin ausgeschaltet", True)
         self._keine_aussage(True)
@@ -1014,55 +1144,98 @@ class Dienst:
 
     def _v1_pruefen(self, werte):
         """Welcher Anlass gilt in diesem Durchgang? Je Durchgang hoechstens EINE
-        Ansage, die dringendste (abschaltung > vorwarnung > ausfall > rueckkehr).
+        Ansage, die dringendste mit gesetztem Haken (abschaltung > vorwarnung > ausfall >
+        rueckkehr); die uebrigen gehen als "auch" an die Bruecke, denn Ansage und SignalBot
+        haben eigene Haken.
         ausfall: Ereignis "Stromausfall" (Wechsel oder beim Start); rueckkehr:
-        "Netz wieder da", NUR wenn vorher in diesem Lauf ein Ausfall angesagt wurde;
+        "Netz wieder da", NUR wenn vorher ein Ausfall angesagt wurde (gemerkt ueber den Neustart);
         vorwarnung: alarm_level wechselt auf 2 (von < 2 oder ohne Aussage, auch im
-        ersten Durchgang); abschaltung: shutdown_pending wechselt auf 1. Je Ausfall
+        ersten Durchgang); abschaltung: shutdown_pending wechselt auf 1; beide auch, sobald
+        waehrenddessen ein Weg eingeschaltet wird. Je Ausfall
         hoechstens eine Vorwarnung und eine Abschaltungsansage (die Merker fallen mit
         "Netz wieder da"). COMMLOST und Akkutausch werden nicht angesagt."""
         v = self._v1
+        s = self._stand
         stufe = None if werte is None else werte.get("alarm_level")
         pending = None if werte is None else werte.get("shutdown_pending")
         kandidaten = []
-        if pending == 1 and v["letztes_pending"] != 1 and not v["abschaltung"]:
+        if pending == 1 and not s["a_abschaltung"] and (v["letztes_pending"] != 1 or self._v1_an("abschaltung")):
             kandidaten.append("abschaltung")
-        if stufe == 2 and v["letzte_stufe"] not in (2, 3) and not v["vorwarnung"]:
+        if (stufe == 2 and not s["a_vorwarnung"] and not s["a_abschaltung"]
+                and (v["letzte_stufe"] not in (2, 3) or self._v1_an("vorwarnung"))):
             kandidaten.append("vorwarnung")
         if "Stromausfall" in self._ereignisse_jetzt:
             kandidaten.append("ausfall")
         rueckkehr = "Netz wieder da" in self._ereignisse_jetzt
-        if rueckkehr and v["ausfall"]:
+        if rueckkehr and s["a_ausfall"]:
             kandidaten.append("rueckkehr")
         if werte is not None:
             v["letzte_stufe"] = stufe
             v["letztes_pending"] = pending
         gesagt = None
-        for anlass in self.V1_REIHE:
-            if anlass in kandidaten:
-                if self._v1_ansagen(anlass, werte):
-                    gesagt = anlass
-                break
-        if gesagt in ("abschaltung", "vorwarnung", "ausfall"):
-            v["ausfall"] = True
-        if gesagt == "abschaltung":
-            v["abschaltung"] = True
-        if gesagt == "vorwarnung":
-            v["vorwarnung"] = True
+        jetzt = int(time.time())
+        offen = [a for a in self.V1_REIHE if a in kandidaten and gem.ansage_oder_meldung(self.cfg, a)]
+        v["auch"] = offen[1:]
+        if offen and self._v1_ansagen(offen[0], werte):
+            gesagt = offen[0]
+        if not offen:
+            self._v1_nachholen(werte)
         if rueckkehr:
-            v["ausfall"] = False
-            v["vorwarnung"] = False
-            v["abschaltung"] = False
+            self._merken(a_ausfall=0, a_vorwarnung=0, a_abschaltung=0, a_noch=s["a_ausfall"] if gesagt else 0)
+        elif gesagt:
+            ab = s["a_ausfall"] or jetzt
+            self._merken(a_ausfall=ab, a_noch=ab,
+                         **{"a_" + a: 1 for a in offen if a != "ausfall" and self._v1_an(a)})
 
-    def _v1_ansagen(self, anlass, werte):
-        """Eine Ansage im Nebenlauf ueber bin/ap_ansage.php starten. Nur mit gesetztem
-        Anlass-Haken; Ausgabeart, Nachtruhe, Sperre und Schalter prueft seit 1.2.25 die
-        Bruecke (gemeinsame Regeln). Laeuft noch ein Aufruf, wird dieser verworfen.
-        Rueckgabe True, wenn ein Aufruf gestartet wurde."""
-        if not gem.ansage_oder_meldung(self.cfg, anlass):     # 1.2.36: Ansage-Haken oder Meldung an SignalBot
-            return False
+    def _v1_nachholen(self, werte):
+        """Hoechstens einmal je Minute: Was ohne Antwort der Bruecke blieb, in die Sperre fiel oder keinen Broker fand,
+        geht jetzt hinaus."""
         if self._v1_faden is not None and self._v1_faden.is_alive():
-            log.info("Ansage %s uebersprungen - die vorige laeuft noch.", anlass)
+            return
+        self._merken(a_noch=(self._stand["a_noch"] or self._stand["a_ausfall"]) if self._v1_fehl else 0)
+        gilt = [a for a in self.V1_REIHE if self._stand.get("a_" + a)]
+        if werte is None or bool(werte.get("on_battery")) != bool(gilt):
+            return
+        noch = self._stand["a_noch"]
+        if gem.noch_warten(self._v1_ab, self._v1_gewartet, time.monotonic()):
+            return
+        if noch or gem.merker_wartet(gem.DATA_DIR):
+            self._v1["auch"] = gilt[1:]
+            self._v1_ansagen((gilt or ["rueckkehr"])[0], werte, haelt=0 if noch else 1, erneut=noch)
+
+    def _v1_an(self, anlass):
+        """Hoerte jemand diesen Anlass? SignalBot mit Haken, oder die Ansage mit Haken und eingerichtetem Ziel."""
+        if self.cfg.get("meld_ein", "0") == "1" and self.cfg.get("meld_" + anlass, "1") == "1":
+            return True
+        if self.cfg.get("ansage_" + anlass, "1") != "1":
+            return False
+        if self._ziel is None or self._ziel[0] is not self.cfg or time.monotonic() >= self._ziel[2]:
+            zeile, rc = self._bruecke('{"anlass": "an"}')
+            self._ziel = (self.cfg, rc != 3, time.monotonic() + (60 if zeile.startswith("ANSAGE;") else 900))
+        return self._ziel[1]
+
+    @staticmethod
+    def _bruecke(auftrag):
+        """bin/ap_ansage.php rufen. Rueckgabe: (letzte Zeile, Rueckgabewert)."""
+        bruecke = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ap_ansage.php")
+        try:
+            lauf = subprocess.run([ANSAGE_PHP, bruecke, gem.PLUGIN_NAME], input=auftrag,
+                                  text=True, capture_output=True, timeout=ANSAGE_ZEIT)
+            return ((lauf.stdout or "").strip().splitlines() or ["-"])[-1][:200], lauf.returncode
+        except subprocess.TimeoutExpired:
+            return "gescheitert (Zeit, %d s)" % ANSAGE_ZEIT, 1
+        except (OSError, subprocess.SubprocessError) as fehler:
+            return "gescheitert (%s)" % type(fehler).__name__, 1
+
+    def _v1_ansagen(self, anlass, werte, haelt=0, erneut=0):
+        """Eine Ansage im Nebenlauf ueber bin/ap_ansage.php starten. Die Haken je Weg, Ausgabeart,
+        Nachtruhe, Sperre und Schalter prueft die Bruecke (gemeinsame Regeln). Laeuft noch ein
+        Aufruf, folgt dieser danach; haelt=1 (nur nachholen) entfaellt dann. erneut: Beginn des Ausfalls,
+        fuer den die Antwort ausblieb. Rueckgabe True, wenn ein Aufruf gestartet wurde."""
+        vor = self._v1_faden
+        if vor is not None and not vor.is_alive():
+            vor = None
+        if haelt and vor is not None:
             return False
 
         def zahl(k):
@@ -1072,20 +1245,22 @@ class Dienst:
             except (TypeError, ValueError):
                 return -1
 
-        auftrag = json.dumps({"anlass": anlass, "ladung": zahl("battery_charge"),
-                              "rest": zahl("time_left")})
-        bruecke = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ap_ansage.php")
+        self._v1_gewartet = time.monotonic()
+        if not self._v1_fehl:
+            self._v1_ab = self._v1_gewartet
+        auftrag = json.dumps({"anlass": anlass, "haelt": haelt, "auch": self._v1["auch"],
+                              "seit": erneut or self._stand["a_ausfall"], "erneut": erneut, "ladung": zahl("battery_charge"), "rest": zahl("time_left")})
 
         def arbeit():
-            try:
-                lauf = subprocess.run([ANSAGE_PHP, bruecke, gem.PLUGIN_NAME], input=auftrag,
-                                      text=True, capture_output=True, timeout=ANSAGE_ZEIT)
-                zeile = ((lauf.stdout or "").strip().splitlines() or ["-"])[-1][:200]
-                rc = lauf.returncode
-            except subprocess.TimeoutExpired:
-                zeile, rc = "gescheitert (Zeit, %d s)" % ANSAGE_ZEIT, 1
-            except (OSError, subprocess.SubprocessError) as fehler:
-                zeile, rc = "gescheitert (%s)" % type(fehler).__name__, 1
+            if vor is not None:
+                vor.join()
+            zeile, rc = self._bruecke(auftrag)
+            if rc not in (0, 3) or not zeile.startswith("ANSAGE;"):
+                self._v1_fehl = True
+            elif haelt or erneut:
+                self._v1_fehl = False
+            if haelt and rc == 3:
+                return
             # Nie der Text, nur die ASCII-Zeile von ansage_cli() (Hausregel Nr. 18).
             log.info("Ansage %s: %s", anlass, zeile)
             gem._klein_schreiben(gem.ANSAGE_DIENST_DATEI, json.dumps(
@@ -1205,6 +1380,7 @@ class Dienst:
             # sobald der Haken oder MQTT aus ist.
             self._haus_usv(erzwingen)
             self._haus_usv_raeumen()
+            self._glocke_ernten(2.0)
 
             # Nach dem Durchgang: dann kennt letzter_stand die gueltigen
             # Werte, die unmittelbar nach einer Loeschung hinausgehen.
@@ -1240,6 +1416,7 @@ class Dienst:
             while (self.laeuft and time.time() < ende
                    and not self.mqtt.neu_verbunden.is_set()):
                 time.sleep(min(1.0, max(0.05, ende - time.time())))
+        self._glocke_ernten(5.0, ende=True)
 
     def stop(self):
         self.laeuft = False

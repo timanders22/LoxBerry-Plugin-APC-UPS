@@ -5,7 +5,11 @@
  * Aufruf:  php ap_ansage.php <Pluginordner>   (Auftrag als JSON auf der Standardeingabe)
  *
  *   {"anlass": "ausfall"|"rueckkehr"|"vorwarnung"|"abschaltung", "ladung": <Zahl oder -1>,
- *    "rest": <Zahl oder -1>}
+ *    "rest": <Zahl oder -1>, "auch": [weitere Anlaesse desselben Durchgangs, weniger dringend],
+ *    "seit": <Unix-Zeit der ersten Ansage dieses Ausfalls>, "haelt": 1 = nichts Neues, nur nachholen,
+ *    was in die Sperre fiel oder keinen Broker fand ("rueckkehr": es ist nichts mehr gestoert),
+ *    "erneut": <Beginn des Ausfalls>, wenn eine Antwort ausblieb: nur, was seither nicht hinausging}
+ *   {"anlass": "an"}  Ist ein Ansageziel eingerichtet? 0 ja, 3 nein; gesendet wird nichts
  *
  * Der Dienst (bin/apc_service.py) ist in Python geschrieben; die gemeinsame Sprachausgabe
  * des Hauses (sprachausgabe.php, Stammfassung 1.2.1 seit 1.2.24, Nr. 36 b) gibt es nur in PHP. Diese
@@ -91,6 +95,11 @@ require_once $ap_dir . '/sprachausgabe.php';
 $roh = stream_get_contents(STDIN);
 $auftrag = is_string($roh) ? json_decode($roh, true) : null;
 $anlaesse = array('ausfall', 'rueckkehr', 'vorwarnung', 'abschaltung');
+if (is_array($auftrag) && isset($auftrag['anlass']) && $auftrag['anlass'] === 'an') {
+    $ap_an = ansage_hoerbar(ap_tts(ap_config_read()[0]), ap_ansage_regeln(), ap_ansage_k());
+    echo $ap_an ? "ANSAGE;STAND=1;KENNUNG=AN\n" : "ANSAGE;STAND=-1;KENNUNG=AUS\n";
+    exit($ap_an ? 0 : 3);
+}
 if (!is_array($auftrag) || !isset($auftrag['anlass']) || !in_array($auftrag['anlass'], $anlaesse, true)) {
     fwrite(STDERR, "Auftrag fehlt, ist kein JSON oder nennt keinen bekannten Anlass.\n");
     echo "ANSAGE;STAND=0;KENNUNG=AUFRUF\n";
@@ -101,15 +110,50 @@ $rest = (isset($auftrag['rest']) && is_int($auftrag['rest'])) ? $auftrag['rest']
 /* bis 1.2.24 hiess dieses Feld $cfg: das LoxBerry-SDK ueberschreibt ein globales $cfg beim ersten Lesen von general.json (Ausfall MGiSmart 01.11.2026). */
 list($ap_lauf_cfg) = ap_config_read();
 $ap_lauf_tts = ap_tts($ap_lauf_cfg);
-if ($ap_lauf_tts['mode'] === 'aus' && !ap_meld_aktiv($ap_lauf_cfg)) {     // 1.2.36: auch fuer die Meldung an SignalBot
+if ($ap_lauf_tts['mode'] === 'aus' && !ap_meld_aktiv($ap_lauf_cfg) && empty($auftrag['haelt'])) {     // 1.2.36: auch fuer die Meldung an SignalBot
     echo "ANSAGE;STAND=-1;KENNUNG=AUS\n";
     exit(3);
 }
 /* 1.2.25: Nachtruhe, Sperre und Schalter stehen im Stamm, gesprochen wird in einem eigenen Vorgang. Stromausfall, Vorwarnung und Abschaltung sprechen auch nachts;
- * "Netz wieder da" nur, wenn der Ausfall gesprochen hat, und nicht in der Nachtruhe. */
-$ap_e = array('schluessel' => $auftrag['anlass'], 'text' => ap_ansage_text($auftrag['anlass'], $ladung, $rest), 'dringend' => $auftrag['anlass'] !== 'rueckkehr');
-if ($auftrag['anlass'] === 'rueckkehr') { $ap_e['nur_nach'] = 'ausfall'; }
+ * "Netz wieder da" nur, wenn einer davon hinausging, und nicht in der Nachtruhe. 'sonst' und 'seit' wertet ap_meld_weg() je Weg aus. */
+$ap_haelt = !empty($auftrag['haelt']);
+$ap_alle = array_values(array_intersect(array_merge(array($auftrag['anlass']), isset($auftrag['auch']) && is_array($auftrag['auch']) ? $auftrag['auch'] : array()), $anlaesse));
+$ap_wege = array();
+$ap_erneut = isset($auftrag['erneut']) ? (int) $auftrag['erneut'] : 0;
+$ap_schon = array();
+foreach ($ap_alle as $ap_a) { $ap_schon[$ap_a] = meld_seither($ap_a, $ap_erneut, ap_paths()['data'], time()); }
+foreach (array('ausfall', 'vorwarnung', 'abschaltung') as $ap_a) {
+    $ap_da = in_array($ap_a, $ap_alle, true);
+    if ($auftrag['anlass'] !== 'rueckkehr' && !$ap_haelt && !$ap_da && !in_array('ausfall', $ap_alle, true)) { continue; }
+    if (!empty($ap_schon[$ap_a])) { continue; }     // wartet sie noch, bleibt es dabei
+    // 2 auch fuer die uebrigen: Beginnt ein neuer Ausfall, entfaellt jede noch wartende Entwarnung.
+    $ap_wege[$ap_a] = ap_meld_nachholen($ap_a, $auftrag['anlass'] === 'rueckkehr' ? 0 : ($ap_haelt ? (int) $ap_da : 2), time());
+}
+$ap_l = array();
+foreach ($ap_alle as $ap_i => $ap_a) {
+    if (($ap_haelt && empty($ap_wege[$ap_a])) || $ap_schon[$ap_a] !== '') { continue; }
+    $ap_l[] = array('schluessel' => $ap_a, 'text' => ap_ansage_text($ap_a, $ladung, $rest), 'dringend' => $ap_a !== 'rueckkehr',
+                    'sonst' => array_slice($ap_alle, 0, $ap_i)) + ($ap_a === 'rueckkehr' ? array() : array('sperre_max' => 5))
+            + ($ap_haelt ? array('weg' => $ap_wege[$ap_a]) : array());
+}
+if (!$ap_l) {
+    echo 'ANSAGE;STAND=-1;KENNUNG=' . ($ap_erneut ? 'SCHON' : 'NICHTS') . "\n";
+    exit(3);
+}
+$ap_fort = $ap_erneut ? $ap_alle : array();
+if ($auftrag['anlass'] === 'rueckkehr') {
+    $ap_l[0]['nur_nach'] = 'ausfall';
+    $ap_l[0]['seit'] = isset($auftrag['seit']) ? (int) $auftrag['seit'] : 0;
+    array_push($ap_fort, 'ausfall', 'vorwarnung', 'abschaltung');     // Was vom Ausfall noch wartet, stimmt nicht mehr.
+}
+if ($ap_fort) {
+    ap_ansage_warte(function ($alt) use ($ap_fort) {
+        return array(array_values(array_filter($alt, function ($e) use ($ap_fort) {
+            return !isset($e['schluessel']) || !in_array($e['schluessel'], $ap_fort, true);
+        })), null);
+    });
+}
 ap_ansage_token_pflegen($ap_lauf_cfg);
-ap_ansage_legen(array($ap_e));
+ap_ansage_legen($ap_l);
 echo "ANSAGE;STAND=1;KENNUNG=GELEGT\n";
 exit(0);

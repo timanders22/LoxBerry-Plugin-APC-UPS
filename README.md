@@ -4,6 +4,23 @@
 Restlaufzeit und Last per MQTT an den Loxone Miniserver. Bei Stromausfall und
 Netzrückkehr gibt es zusätzlich eine Benachrichtigung.
 
+## Neu in 1.2.41
+
+- **Keine wiederholten Meldungen nach Neustart, Update oder Speichern:** Das Plugin merkt sich dauerhaft, was es schon gemeldet hat. Bisher kamen „Akkutausch fällig“, „Stromausfall“ und „Verbindung zur USV verloren“ bei jedem Start des Dienstes noch einmal, auch nach jedem Speichern der Einstellungen. Kommt das Netz zurück, während der LoxBerry aus ist, folgt „Netz wieder da“ jetzt nach dem Start. Läuft beim Update auf diese Fassung gerade ein schon gemeldeter Stromausfall oder Verbindungsverlust, kommt die Meldung nicht noch einmal, und nach dem Ende folgt die Entwarnung. Das gilt auch, wenn die Speicherkarte zwischendurch voll ist.
+- **Dienst angehalten:** Wer den Dienst mit „Dienst anhalten“ beendet und später wieder startet, bekommt eine Störung, die dann noch besteht, neu gemeldet. Ist sie vorbei, kommt auch keine Entwarnung mehr zu der alten Meldung.
+- **Netz zurück, Akku noch leer:** Meldet die USV Netzbetrieb mit fast leerem Akku (`ONLINE LOWBATT`), gilt das als Netzbetrieb: `on_battery`, `alarm_level` und `shutdown_pending` stehen auf 0, und es kommt „Netz wieder da“. Bisher meldete das Plugin dafür noch einmal einen Stromausfall. Ohne Netz bleibt `LOWBATT` wie bisher Alarmstufe 3.
+- **„Verbindung zur USV verloren“ kommt erst, wenn die Verbindung 15 Minuten fehlt**, also zur selben Zeit wie im Healthcheck (bei langem Abfragetakt nach drei Takten). Ein kurzer Aussetzer oder das Hochfahren des LoxBerry löst keine Meldung mehr aus. `comm_lost` geht weiterhin sofort an Loxone.
+- Hat das Plugin noch nie Werte einer USV bekommen, meldet es keine Störung, und der Healthcheck sagt „Noch nicht eingerichtet“.
+- Die Rückkehr der Verbindung heißt jetzt „Verbindung zur USV wieder da“ und ist ein Hinweis, keine Warnung. Gleicht die USV nur die Netzspannung an (`TRIM`, `BOOST`), steht das in der Ereignisliste, ohne Benachrichtigung und E-Mail.
+- **Stromausfall mit schwachem Akku:** Beginnt ein Stromausfall gleich mit der Vorwarnung oder der Abschaltung, folgt darauf jetzt ebenfalls „Netz wieder da“. Ist der Haken für die Vorwarnung nicht gesetzt, geht stattdessen der Stromausfall hinaus; bisher kam in diesem Fall nichts. Für die Ansage und für SignalBot gelten dabei jeweils die eigenen Haken.
+- Wartet die Ansage eines Stromausfalls noch, wenn das Netz schon zurück ist, entfällt sie.
+- **Ansagen und SignalBot:** Hat sich eine Störung schon erledigt, bevor die Meldung hinausgeht, wird sie nicht mehr gesendet. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus. Das gilt auch für die LoxBerry-Benachrichtigung und die E-Mail.
+- **Zweiter Stromausfall nach kurzer Rückkehr des Netzes:** Ansage und SignalBot melden ihn jetzt ebenfalls, frühestens fünf Minuten nach der vorigen Meldung desselben Anlasses. Bisher fiel er in die eingestellte Sperre und blieb stumm. Dasselbe gilt für Vorwarnung und Abschaltung.
+- **SignalBot ohne Broker:** Ist der MQTT-Broker gerade nicht erreichbar, holt das Plugin die Meldung nach, sobald er wieder da ist, auch „Netz wieder da“. Bisher ging sie verloren.
+- **SignalBot ohne Ansage:** War bei einem Anlass der Haken für die Ansage nicht gesetzt, ging er auch an SignalBot nicht hinaus. Jetzt zählt für jeden Weg nur sein eigener Haken.
+- **LoxBerry gerade überlastet:** Nimmt der LoxBerry eine Ansage, eine Nachricht an SignalBot oder eine Benachrichtigung nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin in wachsendem Abstand erneut, auch nach einem Neustart. Bisher ging die Meldung dann verloren. Antwortet der Webserver des LoxBerry nicht, hält die Benachrichtigung Messwerte, Alarmstufe und Ansagen nicht mehr auf; bisher kamen sie bei einem Stromausfall dann bis zu 15 Sekunden später.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+
 ## Neu in 1.2.40
 
 - **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: Dienst, Alter des letzten gelungenen Abrufs der USV, Themenpräfix und MQTT-Gateway. Zu sehen ist das in LoxBerry unter *Healthcheck*.

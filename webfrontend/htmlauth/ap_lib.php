@@ -889,6 +889,11 @@ function ap_dienst($aktion)
         // Rueckgabewert - die Meldung dazu schreibt ap_test.php.
         if ($aktion === 'stop') {
             @file_put_contents($merker, time() . "\n");
+            $f = $p['data'] . '/gemeldet.json';     // wie _ausgeschaltet() im Dienst
+            $m = json_decode(meld_merker_lesen($f), true);
+            if (is_array($m)) { meld_merker_schreiben($f, json_encode(array_merge($m, array('weg' => 0, 'akku' => 0, 'a_ausfall' => 0, 'a_vorwarnung' => 0, 'a_abschaltung' => 0, 'a_noch' => 0,
+                'glocke_weg' => 0, 'glocke_akku' => 0)))); }
+            meld_merker_schreiben($p['data'] . '/glocke_offen.json', '');
         }
     }
     if (in_array($aktion, array('start', 'restart'), true)) {
@@ -1436,7 +1441,20 @@ function ap_v2_haken_lage($cfg = null)
     return array($ok, $txt);
 }
 
-/** Fakten fuer den Healthcheck (gesund.php). Liest nur. */
+/** Hat die USV je gueltige Werte geliefert? Der Dienst merkt es sich; ohne Merker dieselbe Regel wie meldestand_lesen()
+ *  in apc_common.py. */
+function ap_je_gut()
+{
+    $m = json_decode(meld_merker_lesen(ap_paths()['data'] . '/gemeldet.json'), true);
+    if (is_array($m)) { return !empty($m['gut']); }
+    foreach (ap_ereignisse(1000) as $e) {
+        if (is_array($e) && ((isset($e['titel']) ? $e['titel'] : '') !== 'Verbindung zur USV verloren'
+                || strpos((string) (isset($e['text']) ? $e['text'] : ''), 'Beim Start') !== 0)) { return true; }
+    }
+    return false;
+}
+
+/** Fakten fuer den Healthcheck (gesund.php). Liest nur. max(900, 3 Takte) wie weg_frist() in apc_common.py. */
 function ap_gesund_lage()
 {
     $p = ap_paths();
@@ -1459,7 +1477,8 @@ function ap_gesund_lage()
         $takt = 3 * max(5, (int) ap_cfg($cfg, 'intervall', '30'));
         $seit = gesund_dateialter(ap_pid_datei());
         $leben = gesund_b_alter('LEBEN', ap_status_alter(), max(600, $takt), null, $seit);
-        $abruf = gesund_b_alter('ABRUF', $alter, max(900, $takt), null, ap_ereignisse(1) ? $seit : -1);
+        $je = $ts > 0 || ap_je_gut();
+        $abruf = $je ? gesund_b_alter('ABRUF', $alter, max(900, $takt), null, $seit) : gesund_b_einrichten();
         $b[] = $leben;
         if ($leben === null && $abruf !== null) {
             $b[] = $abruf;
@@ -2402,19 +2421,12 @@ function ap_ansage_warte($fn)
 {
     $d = ap_paths()['data'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -2510,11 +2522,11 @@ function ap_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function ap_ansage_senden($jetzt = null)
+function ap_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = ap_paths()['data'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = ap_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -2523,6 +2535,7 @@ function ap_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= AP_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = ap_ansage_conf();
         ap_ansage_token_pflegen($conf);
@@ -2536,12 +2549,14 @@ function ap_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { ap_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             ap_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && ap_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { ap_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -2745,8 +2760,8 @@ if (!function_exists('ap_meld_block')) {
  *
  * Auftrag des Hausherrn 23.11.2026, Entscheidungen 23./24.11.2026: dieselben Anlaesse wie die Ansage, eigener Haken je
  * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart, wenn eine Meldung
- * eingeschaltet ist (ap_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will
- * (ap_meld_will()); der Sender trennt die Wege wieder (ap_meld_nur_ansage()).
+ * eingeschaltet ist (ap_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will;
+ * der Sender trennt die Wege wieder (ap_meld_nur_ansage()).
  */
 
 /** Die meldbaren Anlaesse: Name => Beschriftung (dieselben wie die Ansage). */
@@ -2766,7 +2781,8 @@ function ap_ansage_anlass_sprache($a, $cfg = null)
 {
     if ($cfg === null) { $cfg = ap_config_read()[0]; }
     return in_array((string) $a, array('ausfall', 'rueckkehr', 'vorwarnung', 'abschaltung'), true) && is_array($cfg)
-        && (!isset($cfg['ansage_' . $a]) || (string) $cfg['ansage_' . $a] === '1') && ap_tts($cfg)['mode'] !== 'aus';
+        && (!isset($cfg['ansage_' . $a]) || (string) $cfg['ansage_' . $a] === '1')
+        && ansage_hoerbar(ap_tts($cfg), ap_ansage_regeln($cfg), ap_ansage_k());
 }
 
 /** Der wirksame Block 'meldung' fuer den Betrieb (ungueltig gespeichert gilt als aus und wird im Formular genannt). */
@@ -2791,17 +2807,35 @@ function ap_meld_aktiv($cfg = null)
     return meld_irgendein_an(ap_meld_block($cfg));
 }
 
-/** Will die Ansage ODER die Meldung diesen Anlass? */
-function ap_meld_will($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = ap_config_read()[0]; }
-    return ap_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(ap_meld_block($cfg), (string) $a);
-}
-
 /** Der Kontext des Moduls: Datenordner (data/plugins/<ordner>, daraus der Absender) und Texte - wie bei der Ansage. */
 function ap_meld_k()
 {
     return ap_ansage_k();
+}
+
+/**
+ * Die Eintraege fuer einen Weg. $an(Anlass): ist sein Haken auf diesem Weg gesetzt? $stand: meld_stand_aendern oder
+ * ansage_stand_aendern. Von den Anlaessen eines Durchgangs bleibt der dringendste mit Haken ('sonst': die dringenderen);
+ * "Netz wieder da" folgt auf das, was dieser Weg seit 'seit' gesendet hat.
+ */
+function ap_meld_weg(array $l, $an, $stand)
+{
+    $aus = array();
+    foreach ($l as $e) {
+        if (!is_array($e)) { continue; }
+        if (!empty($e['sonst']) && array_filter($e['sonst'], $an)) { continue; }
+        if (isset($e['seit'])) {
+            $r = $stand(function ($st) use ($e) {
+                foreach (array('ausfall', 'vorwarnung', 'abschaltung') as $a) {
+                    if (!empty($st['g'][$a]) && isset($st['z'][$a]) && $st['z'][$a] >= $e['seit']) { return array(null, $a); }
+                }
+                return array(null, $e['nur_nach']);
+            }, ap_ansage_k());
+            if ($r !== null) { $e['nur_nach'] = $r[0]; }
+        }
+        $aus[] = $e;
+    }
+    return $aus;
 }
 
 /** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */
@@ -2810,11 +2844,25 @@ function ap_meld_nur_ansage(array $l, $cfg = null)
     if ($cfg === null) { $cfg = ap_config_read()[0]; }
     $anl = ap_meld_anlaesse();
     $aus = array();
+    $l = ap_meld_weg($l, function ($a) use ($cfg) { return ap_ansage_anlass_sprache($a, $cfg); }, 'ansage_stand_aendern');
     foreach ($l as $e) {
         if (is_array($e) && array_key_exists(meld_anlass_von($e), $anl) && !ap_ansage_anlass_sprache(meld_anlass_von($e), $cfg)) { continue; }
         $aus[] = $e;
     }
     return $aus;
+}
+
+/** Was in die Sperre fiel oder keinen Broker fand, danach nachholen: meld_nachholen() mit den Sperren dieser Linie. */
+function ap_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = ap_paths()['data'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = ap_config_read()[0];
+        $a = (string) strtok($s, '|:');
+        return array('block' => ap_meld_block($c), 'm' => min(5, ap_meld_block($c)['sperre_min']), 'a' => min(5, ap_ansage_regeln($c)['sperre_min']), 'ordner' => $d,
+            'ansage' => ap_ansage_anlass_sprache($a, $c));
+    });
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */
@@ -2823,6 +2871,7 @@ function ap_meld_senden(array $l, $cfg = null)
     if ($cfg === null) { $cfg = ap_config_read()[0]; }
     $b = ap_meld_block($cfg);
     if (empty($b['ein']) || !$l) { return null; }
+    $l = ap_meld_weg($l, function ($a) use ($b) { return meld_anlass_an($b, $a); }, 'meld_stand_aendern');
     $a = meld_regel_senden($l, $b, ap_meld_k());
     if ($a['regel'] === '' || in_array($a['regel'], array('BREMSE', 'STAND', 'ORDNER'), true)) {
         ap_log(meld_regel_kurz($a));

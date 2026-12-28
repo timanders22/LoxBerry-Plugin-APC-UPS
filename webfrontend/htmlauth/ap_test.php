@@ -99,7 +99,7 @@ function ap_endpunkt_pruefen($cfg = null)
         return array(true, ap_e(sprintf(ap_t('TEST.EP_OK'), $url)));
     }
     return array(false, ap_e(sprintf(ap_t('TEST.EP_FALSCH'), $code,
-        substr(trim(preg_replace('/\s+/', ' ', $rumpf)), 0, 120))));
+        meld_kuerzen(trim(preg_replace('/\s+/', ' ', $rumpf)), 120))));
 }
 
 /**
@@ -529,7 +529,7 @@ function ap_einmal_lesen()
     $j = @json_decode($roh, true);
     if (!is_array($j)) {
         return array('fehler' => ($rc !== 0 ? sprintf(ap_t('TEST.ABFRAGE_RC'), $rc) . "\n\n" : '')
-            . ap_t('TEST.ABFRAGE_UNLESBAR') . "\n\n" . substr($roh, 0, 800));
+            . ap_t('TEST.ABFRAGE_UNLESBAR') . "\n\n" . meld_kuerzen($roh, 800));
     }
     return $j;
 }
